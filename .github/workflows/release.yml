@@ -13,11 +13,11 @@ jobs:
       matrix:
         include:
           - platform: windows-latest
-            args: ""
+            bin: llama-swatch.exe
           - platform: macos-latest
-            args: "--target universal-apple-darwin"
+            bin: llama-swatch
           - platform: ubuntu-22.04
-            args: ""
+            bin: llama-swatch
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -25,31 +25,23 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev pkg-config
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+          sudo apt-get install -y libdbus-1-dev pkg-config
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # 1.99.1
         with:
-          node-version: 22
-          cache: npm
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          toolchain: stable
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          toolchain: 1.99.1
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: "./src-tauri -> target"
-      - run: npm ci
-      - name: Check app, installer and package versions agree
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib version_is_semver_and_matches_tauri_conf_and_package_json
-      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+      - run: cargo test
+      - run: cargo build --release
+      - name: Stage binary
+        run: cp target/release/${{ matrix.bin }} llama-swatch-${{ github.ref_name }}-${{ matrix.bin }}
+      - name: Create draft release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "Llama Swatch ${{ github.ref_name }}"
-          releaseBody: "Unsigned build. See the README for first-launch steps on each OS."
-          releaseDraft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          args: ${{ matrix.args }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "${{ github.ref_name }}" --draft --title "Llama Swatch ${{ github.ref_name }}" --notes "Unsigned build. See the README for first-launch steps on each OS." --prerelease ${{ contains(github.ref_name, '-') }}
+      - name: Upload binary
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ github.ref_name }}" llama-swatch-${{ github.ref_name }}-${{ matrix.bin }} --clobber
 
   checksums:
     # Runs only after every platform job has uploaded its assets to the draft

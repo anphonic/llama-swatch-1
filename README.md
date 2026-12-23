@@ -210,27 +210,20 @@ hint.
 
 ## Develop
 
-Requires Node 22+, Rust stable, and the [Tauri prerequisites](https://tauri.app/start/prerequisites/)
-for your OS.
+Requires Rust 1.99+ (the pinned Rune dependency needs it).
 
 ```bash
-npm install
-npm run tauri dev
+cargo run
 ```
 
 ```bash
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test
 ```
 
-Releases: push a `v*` tag. GitHub Actions builds Windows, macOS (universal) and Linux
-installers, publishes them as a release once all builds succeed (a tag containing a hyphen, like `v1.0.0-rc1`, is
-marked pre-release), and attaches `SHA256SUMS.txt`.
+The UI is written in [Rune](https://github.com/anomalyco/rune), pinned to a dev revision in
+`Cargo.toml`; the backend crates under `src/` are pure Rust with no windowing dependencies.
 
-To build installers locally, run `npm run tauri build`.
-
-Before a release, update the version in `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`
-and `package.json` together (including their lockfiles). CI and release builds check
-that these three versions agree before installers can be published.
+Before a release, update the version in `Cargo.toml` and `Cargo.lock`.
 
 ## License
 
