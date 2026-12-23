@@ -672,6 +672,47 @@ fn read_u64(s: &str, fallback: u64) -> u64 {
 pub fn run() {
     rune::run(AppSpec::<State> {
         poll: Some(poll),
+        scenes: &[("setup", |s: &mut State| s.page = Page::Setup), ("dash", seed_demo)],
         ..AppSpec::new("Llama Swatch", (481.0, 770.0), State::init, crate::ui::view)
+    });
+}
+
+/// Fake snapshot for the `--scene dash` headless render.
+fn seed_demo(s: &mut State) {
+    s.snapshot = Some(crate::monitor::Snapshot {
+        host: "https://llamaswap.example".into(),
+        connection: crate::monitor::Connection::Connected { latency_ms: 1 },
+        last_ok_ms: None,
+        version: Some("249".into()),
+        version_note: None,
+        models: vec![
+            crate::monitor::ModelCard {
+                id: "qwen4-35b-a3b".into(),
+                name: "qwen4-35b-a3b".into(),
+                description: String::new(),
+                state: crate::state::ModelState::Idle { uptime_s: 261 },
+                ttl_s: None,
+                ttl_remaining_s: None,
+                tok_s_history: vec![180.0, 201.0, 210.0, 195.0, 188.0, 205.0],
+                last_request_at_ms: None,
+            },
+            crate::monitor::ModelCard {
+                id: "qwen36-27b".into(),
+                name: "qwen36-27b".into(),
+                description: String::new(),
+                state: crate::state::ModelState::NotLoaded,
+                ttl_s: None,
+                ttl_remaining_s: None,
+                tok_s_history: vec![],
+                last_request_at_ms: None,
+            },
+        ],
+        stats: None,
+        stats_available: false,
+        event_stream: crate::events::EventStream::Live,
+        event_read_failed: false,
+        last_request: None,
+        streamed_bytes: None,
+        mini_order: vec!["qwen4-35b-a3b".into()],
     });
 }

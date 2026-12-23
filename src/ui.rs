@@ -13,7 +13,7 @@ use rune::{
 
 use crate::app::{Page, State, ViewTab};
 use crate::config::Theme;
-use crate::format::{format_ago, format_count, format_duration, format_ms};
+use crate::format::{format_ago, format_bytes, format_count, format_duration, format_ms};
 use crate::monitor::{Connection, ModelCard};
 use crate::skins::Skin;
 use crate::state::ModelState;
@@ -92,7 +92,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 // ---------------------------------------------------------------- dashboard
 
 fn dashboard(s: &State, p: &Pal, dark: bool) -> El {
-    let mut root = col().w_full().h_full().gap(10.0).padding(12.0);
+    let mut root = col().w_full().h_full().gap(10.0).padding(12.0).scroll(ScrollSpec::default());
     root = root.child(header(s, p, dark));
     for banner in banners(s, p) {
         root = root.child(banner);
@@ -103,6 +103,17 @@ fn dashboard(s: &State, p: &Pal, dark: bool) -> El {
         ViewTab::History => history_tab(s, p),
     };
     root = root.child(body);
+    root = root.child(
+        el()
+            .w_full()
+            .py(6.0)
+            .center()
+            .child(
+                text(format!("Llama Swatch v{}", env!("CARGO_PKG_VERSION")))
+                    .font(TextStyle::new(10.0, 400.0))
+                    .color(p.muted),
+            ),
+    );
     if let Some(toast) = &s.toast {
         root = root.child(
             el()
@@ -121,40 +132,60 @@ fn dashboard(s: &State, p: &Pal, dark: bool) -> El {
 
 fn header(s: &State, p: &Pal, dark: bool) -> El {
     let (dot, label) = match s.snapshot.as_ref().map(|snap| &snap.connection) {
-        Some(Connection::Connected { latency_ms }) => (p.green, format!("connected · {latency_ms} ms")),
-        Some(Connection::Connecting) => (p.blue, "connecting…".to_string()),
-        Some(Connection::Unauthorized) => (p.amber, "unauthorized".to_string()),
-        Some(Connection::Unreachable { message }) => (p.red, format!("unreachable: {message}")),
-        Some(Connection::Error { message }) => (p.red, message.clone()),
-        None => (p.grey, "not loaded".to_string()),
+        Some(Connection::Connected { .. }) => (p.green, "Connected"),
+        Some(Connection::Connecting) => (p.blue, "Connecting…"),
+        Some(Connection::Unauthorized) => (p.amber, "Unauthorized"),
+        Some(Connection::Unreachable { .. }) => (p.red, "Unreachable"),
+        Some(Connection::Error { .. }) => (p.red, "Error"),
+        None => (p.grey, "Connecting…"),
     };
-    let live = s
-        .snapshot
-        .as_ref()
-        .is_some_and(|snap| matches!(snap.event_stream, crate::events::EventStream::Live));
+    let badge: Option<(&str, Color)> = match s.snapshot.as_ref().map(|snap| snap.event_stream) {
+        Some(crate::events::EventStream::Live) => Some(("live", p.green)),
+        Some(crate::events::EventStream::Connected) => Some(("waiting for events", p.muted)),
+        Some(crate::events::EventStream::Unreadable) => Some(("events unreadable", p.amber_text)),
+        _ => Some(("polling", p.muted)),
+    };
+    let mut meta = Vec::new();
+    if let Some(v) = s.snapshot.as_ref().and_then(|snap| snap.version.as_ref()) {
+        meta.push(format!("llama-swap {v}"));
+    }
+    if let Some(Connection::Connected { latency_ms }) = s.snapshot.as_ref().map(|snap| &snap.connection) {
+        meta.push(format!("{latency_ms} ms"));
+    }
+    let host = s.settings.as_ref().map(|st| st.base_url.clone()).unwrap_or_default();
+    let mut line1 = row().gap(8.0).items_center().child(text(label).font(TextStyle::new(13.0, 700.0)).color(p.text));
+    if let Some((btext, bcolor)) = badge {
+        line1 = line1
+            .child(
+                text(btext)
+                    .font(TextStyle::new(10.0, 600.0))
+                    .color(bcolor)
+                    .px(6.0)
+                    .py(1.0)
+                    .radius(6.0)
+                    .fill(p.track),
+            );
+    }
+    let mut line2 = row().gap(8.0).items_center();
+    if !host.is_empty() {
+        line2 = line2.child(text(host).font(TextStyle::new(11.0, 400.0)).color(p.muted).truncate());
+    }
+    if !meta.is_empty() {
+        line2 = line2.child(text(meta.join(" · ")).font(TextStyle::new(11.0, 400.0)).color(p.muted));
+    }
     let mut row_el = row().w_full().items_center().gap(8.0);
     row_el = row_el
         .child(el().size(8.0, 8.0).radius(4.0).fill(dot))
-        .child(text(label).font(TextStyle::new(12.0, 500.0)).color(p.muted));
-    if live {
-        row_el = row_el.child(
-            text("live").font(TextStyle::new(11.0, 600.0)).color(p.green).px(6.0).py(1.0).radius(6.0)
-                .fill(Color::srgba_u8(0, 0, 0, 0)),
-        );
-    }
-    if let Some(v) = s.snapshot.as_ref().and_then(|snap| snap.version.as_ref()) {
-        row_el = row_el.child(text(format!("v{v}")).font(TextStyle::new(11.0, 500.0)).color(p.muted));
-    }
-    row_el = row_el
-        .child(el().w_full())
+        .child(col().gap(2.0).child(line1).child(line2))
+        .child(el().grow(1.0))
         .child(
             el()
                 .role("button")
-                .label(if s.pinned { "Unpin window" } else { "Pin window" })
+                .label(if s.pinned { "Stop keeping on top" } else { "Keep on top" })
                 .px(8.0)
                 .py(4.0)
                 .radius(6.0)
-                .fill(if s.pinned { p.panel } else { Color::srgba_u8(0, 0, 0, 0) })
+                .fill(if s.pinned { p.panel } else { p.track })
                 .child(text(if s.pinned { "📌" } else { "📌" }).font(TextStyle::new(12.0, 400.0)).color(if s.pinned { p.blue } else { p.muted }))
                 .on_press(|s: &mut State| s.pinned = !s.pinned),
         )
@@ -165,6 +196,7 @@ fn header(s: &State, p: &Pal, dark: bool) -> El {
                 .px(8.0)
                 .py(4.0)
                 .radius(6.0)
+                .fill(p.track)
                 .child(text("⚙").font(TextStyle::new(13.0, 400.0)).color(p.muted))
                 .on_press(|s: &mut State| {
                     s.page = Page::Setup;
@@ -207,7 +239,7 @@ fn banners(s: &State, p: &Pal) -> Vec<El> {
                         .font(TextStyle::new(12.0, 400.0))
                         .color(p.text),
                 )
-                .child(el().w_full())
+                .child(el().grow(1.0))
                 .child(
                     el()
                         .role("button")
@@ -281,9 +313,42 @@ fn models_tab(s: &State, p: &Pal, dark: bool) -> El {
                 .color(p.muted),
         ),
         Some(snap) => {
+            let loaded = snap.models.iter().filter(|c| c.state != ModelState::NotLoaded).count();
+            let mut toolbar = row().gap(10.0).items_center().py(2.0);
+            if loaded == 0 {
+                if let Some(best) = snap
+                    .models
+                    .iter()
+                    .filter(|c| c.last_request_at_ms.is_some())
+                    .max_by_key(|c| c.last_request_at_ms.unwrap_or(0))
+                {
+                    let id = best.id.clone();
+                    toolbar = toolbar.child(
+                        el()
+                            .role("button")
+                            .label(format!("Reload {}", best.name))
+                            .px(8.0)
+                            .py(3.0)
+                            .radius(6.0)
+                            .fill(p.track)
+                            .child(text(format!("Reload {}", best.name)).font(TextStyle::new(11.0, 500.0)).color(p.text))
+                            .on_press(move |s: &mut State| crate::app::load_model(s, id.clone())),
+                    );
+                }
+            }
+            body = body.child(
+                toolbar
+                    .child(
+                        text(format!("{loaded} of {} loaded", snap.models.len()))
+                            .font(TextStyle::new(11.0, 400.0))
+                            .color(p.muted),
+                    )
+                    .child(check("Compact", s.compact, p, |s: &mut State| s.compact = !s.compact))
+                    .child(check("Loaded only", s.loaded_only, p, |s: &mut State| s.loaded_only = !s.loaded_only)),
+            );
             if snap.models.is_empty() {
                 body = body.child(
-                    text("No models configured on this server.").font(TextStyle::new(13.0, 400.0)).color(p.muted),
+                    text("No models reported yet.").font(TextStyle::new(13.0, 400.0)).color(p.muted),
                 );
             }
             let mut shown = 0;
@@ -296,42 +361,16 @@ fn models_tab(s: &State, p: &Pal, dark: bool) -> El {
             }
             if shown == 0 && !snap.models.is_empty() {
                 body = body.child(
-                    text("No loaded models (filter on).").font(TextStyle::new(13.0, 400.0)).color(p.muted),
+                    text("No models loaded.").font(TextStyle::new(13.0, 400.0)).color(p.muted),
                 );
             }
-            if let Some(stats) = &snap.stats {
-                body = body.child(stats_tiles(stats, p));
-                if let Some(gen) = &stats.gen {
-                    body = body.child(histogram_panel("Generation", gen, p));
-                }
-                if let Some(prompt) = &stats.prompt {
-                    body = body.child(histogram_panel("Prompt", prompt, p));
-                }
-            }
-            if let Some(last) = &snap.last_request {
-                body = body.child(
-                    text(format!(
-                        "last request: {} · in {} · out {}",
-                        last.model,
-                        format_count(last.input_tokens as u64),
-                        format_count(last.output_tokens as u64)
-                    ))
-                    .font(TextStyle::new(11.0, 400.0))
-                    .color(p.muted),
-                );
-            }
+            body = body.child(stats_section(snap, p));
         }
     }
-    col().w_full().h_full().gap(10.0).scroll(ScrollSpec::default()).child(
-        col().w_full().gap(10.0).child(body).child(
-            row().gap(6.0).py(4.0).child(
-                check("Loaded only", s.loaded_only, p, |s: &mut State| s.loaded_only = !s.loaded_only),
-            ),
-        ),
-    )
+    col().w_full().h_full().scroll(ScrollSpec::default()).child(col().w_full().gap(10.0).child(body))
 }
 
-fn model_card(_s: &State, card: &ModelCard, p: &Pal, dark: bool) -> El {
+fn model_card(s: &State, card: &ModelCard, p: &Pal, dark: bool) -> El {
     let (pill, pill_color) = state_pill(card, p);
     let ring_color = match card.state {
         ModelState::NotLoaded => p.grey,
@@ -353,17 +392,66 @@ fn model_card(_s: &State, card: &ModelCard, p: &Pal, dark: bool) -> El {
         _ => None,
     };
     let detail = match &card.state {
+        ModelState::Busy {
+            streaming,
+            waiting_first_token,
+            awaiting_reply,
+            last_output_s,
+            first_token_long,
+            awaiting_long,
+            ..
+        } => {
+            let mut parts: Vec<String> = Vec::new();
+            if *streaming > 0 {
+                parts.push(format!("{streaming} streaming"));
+            }
+            if *waiting_first_token > 0 {
+                parts.push(format!("{waiting_first_token} started"));
+            }
+            if *awaiting_reply > 0 {
+                parts.push(format!("{awaiting_reply} pending"));
+            }
+            let mut rest: Vec<String> = Vec::new();
+            match last_output_s {
+                Some(s) => rest.push(format!("last output {} ago", format_duration(*s as f64))),
+                None => rest.push("waiting".to_string()),
+            }
+            if let Some(tok) = card.tok_s_history.last().filter(|t| **t > 0.0) {
+                rest.push(format!("{tok:.1} tok/s"));
+            }
+            let mut line = parts.join(" · ");
+            if *first_token_long || *awaiting_long {
+                if !line.is_empty() {
+                    line.push_str(" · ");
+                }
+                line.push_str(if *first_token_long { "waiting long" } else { "reply slow" });
+            }
+            if !line.is_empty() {
+                line.push_str(" · ");
+            }
+            line + &rest.join(" · ")
+        }
         ModelState::Loading { elapsed_s, slow } => {
-            format!("loading · {}{}", format_duration(*elapsed_s as f64), if *slow { " (slow)" } else { "" })
+            let mut line = format!("Loading {}", format_duration(*elapsed_s as f64));
+            if *slow {
+                line.push_str(" · slow load");
+            }
+            line
         }
-        ModelState::Idle { uptime_s } => format!("idle · up {}", format_duration(*uptime_s as f64)),
-        ModelState::Busy { requests, oldest_elapsed_s, .. } => {
-            format!("{requests} request{} · oldest {}", if *requests == 1 { "" } else { "s" }, format_duration(*oldest_elapsed_s as f64))
+        ModelState::Idle { uptime_s } => {
+            let mut line = format!("Up {}", format_duration(*uptime_s as f64));
+            if let Some(tok) = card.tok_s_history.last().filter(|t| **t > 0.0) {
+                line.push_str(&format!(" · last {tok:.1} tok/s"));
+            }
+            line
         }
+        ModelState::NotLoaded => match card.last_request_at_ms {
+            Some(ms) => format!("Last used {}", format_ago(ms, now_ms())),
+            None => String::new(),
+        },
+        ModelState::Loaded => "no live data".to_string(),
         ModelState::Stalled { reason } => reason.clone(),
-        ModelState::Unloading => "unloading…".to_string(),
-        ModelState::Loaded => "ready".to_string(),
-        ModelState::NotLoaded => String::new(),
+        ModelState::Unloading => "Stopping…".to_string(),
     };
     let mut col_el = col().w_full().gap(6.0).px(10.0).py(8.0).radius(10.0).fill(p.panel).border(1.0, p.border);
     let menu_id = card.id.clone();
@@ -388,7 +476,7 @@ fn model_card(_s: &State, card: &ModelCard, p: &Pal, dark: bool) -> El {
                 text(card.name.clone()).font(TextStyle::new(13.0, 600.0)).color(p.text).truncate(),
             ),
         )
-        .child(el().w_full())
+        .child(el().grow(1.0))
         .child(
             el()
                 .px(6.0)
@@ -398,61 +486,61 @@ fn model_card(_s: &State, card: &ModelCard, p: &Pal, dark: bool) -> El {
                 .child(text(pill).font(TextStyle::new(11.0, 600.0)).color(pill_color)),
         );
     col_el = col_el.child(head);
-    if !detail.is_empty() {
-        col_el = col_el.child(text(detail).font(TextStyle::new(11.0, 400.0)).color(p.muted));
-    }
-    if !card.tok_s_history.is_empty() {
-        col_el = col_el.child(spark(&card.tok_s_history, p.blue));
-    }
-    if let (Some(rem), Some(total)) = (card.ttl_remaining_s, card.ttl_s) {
-        col_el = col_el.child(ttl_bar(rem, total, p));
-    }
-    if card.state == ModelState::NotLoaded {
-        let load_id = card.id.clone();
-        col_el = col_el.child(
-            el()
-                .role("button")
-                .label(format!("Load {}", card.name))
-                .px(10.0)
-                .py(3.0)
-                .radius(6.0)
-                .fill(p.track)
-                .child(text("Load").font(TextStyle::new(12.0, 600.0)).color(p.text))
-                .on_press(move |s: &mut State| crate::app::load_model(s, load_id.clone())),
-        );
-    } else {
-        let unload_id = card.id.clone();
-        col_el = col_el.child(
-            el()
-                .role("button")
-                .label(format!("Unload {}", card.name))
-                .px(10.0)
-                .py(3.0)
-                .radius(6.0)
-                .fill(p.track)
-                .child(text("Unload").font(TextStyle::new(12.0, 600.0)).color(p.text))
-                .on_press(move |s: &mut State| crate::app::unload_model(s, unload_id.clone())),
-        );
+    if !s.compact {
+        if !detail.is_empty() {
+            col_el = col_el.child(text(detail).font(TextStyle::new(11.0, 400.0)).color(p.muted));
+        }
+        let spark_on = matches!(card.state, ModelState::Busy { .. } | ModelState::Idle { .. } | ModelState::Loaded)
+            && card.tok_s_history.len() >= 2;
+        if spark_on {
+            col_el = col_el.child(spark(&card.tok_s_history, p.blue));
+        }
+        if matches!(card.state, ModelState::Idle { .. }) {
+            if let (Some(rem), Some(total)) = (card.ttl_remaining_s, card.ttl_s) {
+                col_el = col_el.child(ttl_bar(rem, total, p));
+            }
+        }
+        let sub = match s.snapshot.as_ref() {
+            Some(snap) if !matches!(snap.connection, Connection::Connected { .. } | Connection::Connecting) => snap
+                .last_ok_ms
+                .map(|ms| format!("Last seen {}", format_ago(ms, now_ms())))
+                .unwrap_or_default(),
+            Some(_) if matches!(card.state, ModelState::Idle { .. }) => card
+                .ttl_remaining_s
+                .map(|rem| format!("Unloads in ~{} (estimate)", format_duration(rem as f64)))
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        if !sub.is_empty() {
+            col_el = col_el.child(text(sub).font(TextStyle::new(10.0, 400.0)).color(p.muted));
+        }
     }
     let _ = dark;
     col_el
 }
 
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 fn state_pill(card: &ModelCard, p: &Pal) -> (String, Color) {
     match &card.state {
-        ModelState::NotLoaded => ("not loaded".into(), p.grey),
+        ModelState::NotLoaded => ("Not loaded".into(), p.grey),
         ModelState::Loading { slow, .. } => {
             if *slow {
-                ("loading (slow)".into(), p.amber_text)
+                ("Loading".into(), p.amber_text)
             } else {
-                ("loading".into(), p.blue)
+                ("Loading".into(), p.blue)
             }
         }
-        ModelState::Idle { .. } => ("idle".into(), p.green),
-        ModelState::Loaded => ("loaded".into(), p.green),
-        ModelState::Busy { .. } => ("busy".into(), p.amber),
-        ModelState::Stalled { .. } => ("stalled".into(), p.red),
-        ModelState::Unloading => ("unloading".into(), p.blue),
+        ModelState::Idle { .. } => ("Idle".into(), p.green),
+        ModelState::Loaded => ("Loaded".into(), p.green),
+        ModelState::Busy { .. } => ("Busy".into(), p.amber),
+        ModelState::Stalled { .. } => ("Stalled".into(), p.red),
+        ModelState::Unloading => ("Unloading".into(), p.blue),
     }
 }
 
@@ -491,27 +579,77 @@ fn ttl_bar(rem: u64, total: u64, p: &Pal) -> El {
         .child(el().w_frac(fill_w / 100.0).h(4.0).radius(2.0).fill(p.green))
 }
 
-fn stats_tiles(stats: &crate::monitor::StatsSummary, p: &Pal) -> El {
-    let tile = |label: &str, value: String, p: &Pal| {
-        col()
-            .gap(2.0)
-            .px(10.0)
-            .py(6.0)
-            .radius(8.0)
-            .fill(p.panel)
-            .border(1.0, p.border)
-            .child(text(value).font(TextStyle::new(14.0, 600.0)).color(p.text))
-            .child(text(label).font(TextStyle::new(11.0, 400.0)).color(p.muted))
-    };
-    row()
-        .gap(8.0)
-        .child(tile("requests", format_count(stats.total_requests.unsigned_abs()), p))
-        .child(tile("in tokens", format_count(stats.total_input_tokens.unsigned_abs()), p))
-        .child(tile("out tokens", format_count(stats.total_output_tokens.unsigned_abs()), p))
-        .child(tile("cached", format_count(stats.total_cache_tokens.unsigned_abs()), p))
+fn stat_tile(label: &str, value: String, sub: String, p: &Pal) -> El {
+    col()
+        .gap(2.0)
+        .px(10.0)
+        .py(6.0)
+        .radius(8.0)
+        .fill(p.panel)
+        .border(1.0, p.border)
+        .child(text(label.to_uppercase()).font(TextStyle::new(10.0, 600.0)).color(p.muted))
+        .child(text(value).font(TextStyle::new(14.0, 600.0)).color(p.text))
+        .child(if sub.is_empty() {
+            el()
+        } else {
+            text(sub).font(TextStyle::new(10.0, 400.0)).color(p.muted)
+        })
 }
 
-fn histogram_panel(title: &str, h: &crate::api::Histogram, p: &Pal) -> El {
+fn stats_section(snap: &crate::monitor::Snapshot, p: &Pal) -> El {
+    let st = snap.stats.as_ref();
+    let lr = snap.last_request.as_ref();
+    let requests = st
+        .map(|st| format_count(st.total_requests.unsigned_abs()))
+        .unwrap_or_else(|| "—".to_string());
+    let (input_v, input_sub) = match lr {
+        Some(lr) => (
+            format_count(lr.input_tokens.unsigned_abs()),
+            format!("{} cached", format_count(lr.cache_tokens.unsigned_abs())),
+        ),
+        None => ("—".to_string(), String::new()),
+    };
+    let output_sub = snap
+        .streamed_bytes
+        .map(|b| format!("Streaming {}", format_bytes(b.unsigned_abs())))
+        .unwrap_or_default();
+    let output_v = lr
+        .map(|lr| format_count(lr.output_tokens.unsigned_abs()))
+        .unwrap_or_else(|| "—".to_string());
+    let (speed_v, speed_sub) = match st.and_then(|st| st.gen.as_ref()) {
+        Some(gen) if !gen.bins.is_empty() => (
+            format!("{:.1} tok/s", gen.p50),
+            format!("p95 {:.1} · p99 {:.1}", gen.p95, gen.p99),
+        ),
+        _ => ("—".to_string(), String::new()),
+    };
+    let tiles = row()
+        .gap(8.0)
+        .child(stat_tile("Requests", requests, String::new(), p))
+        .child(stat_tile("Last input", input_v, input_sub, p))
+        .child(stat_tile("Last output", output_v, output_sub, p))
+        .child(stat_tile("Generation p50", speed_v, speed_sub, p));
+    let hist: El = match st {
+        None => col().child(
+            text(if snap.stats_available {
+                "Waiting for metrics…".to_string()
+            } else {
+                "This llama-swap version does not report metrics.".to_string()
+            })
+            .font(TextStyle::new(11.0, 400.0))
+            .color(p.muted),
+        ),
+        Some(st) => match st.gen.as_ref() {
+            Some(gen) if !gen.bins.is_empty() => hist_box("Generation speed (tok/s)", gen, p),
+            _ => col().child(
+                text("No generation requests yet.").font(TextStyle::new(11.0, 400.0)).color(p.muted),
+            ),
+        },
+    };
+    col().w_full().gap(8.0).child(tiles).child(hist)
+}
+
+fn hist_box(title: &str, h: &crate::api::Histogram, p: &Pal) -> El {
     let max = h.bins.iter().cloned().max().unwrap_or(1).max(1) as f32;
     let mut bars = row().h(40.0).gap(1.0).items_end();
     for b in &h.bins {
@@ -527,16 +665,6 @@ fn histogram_panel(title: &str, h: &crate::api::Histogram, p: &Pal) -> El {
         .border(1.0, p.border)
         .child(text(title).font(TextStyle::new(11.0, 600.0)).color(p.muted))
         .child(bars)
-        .child(
-            text(format!(
-                "p50 {} · p95 {} · p99 {}",
-                format_ms(h.p50),
-                format_ms(h.p95),
-                format_ms(h.p99)
-            ))
-            .font(TextStyle::new(10.0, 400.0))
-            .color(p.muted),
-        )
 }
 
 fn check(label: &str, on: bool, p: &Pal, f: impl Fn(&mut State) + 'static) -> El {
@@ -664,7 +792,7 @@ fn mini(s: &State, p: &Pal, dark: bool) -> El {
         .border(1.0, p.border)
         .child(el().size(8.0, 8.0).radius(4.0).fill(dot))
         .child(text(name).font(TextStyle::new(12.0, 600.0)).color(p.text).truncate())
-        .child(el().w_full())
+        .child(el().grow(1.0))
         .child(
             el()
                 .role("button")
@@ -713,47 +841,49 @@ fn mini(s: &State, p: &Pal, dark: bool) -> El {
 
 // ---------------------------------------------------------------- setup
 
+fn field(label: &'static str, edit: &rune::TextEdit, p: &Pal, bind: impl for<'a> Fn(&'a mut State) -> &'a mut rune::TextEdit + 'static) -> El {
+    col()
+        .gap(3.0)
+        .child(text(label).font(TextStyle::new(11.0, 600.0)).color(p.muted))
+        .child(
+            text_input(edit, TextStyle::new(13.0, 400.0))
+                .single_line()
+                .w_full()
+                .px(8.0)
+                .py(6.0)
+                .radius(6.0)
+                .fill(p.panel)
+                .border(1.0, p.border)
+                .on_edit(bind),
+        )
+}
+
 fn setup(s: &State, p: &Pal, dark: bool, cx: &mut Cx<State>) -> El {
-    let field = |label: &str, edit: &rune::TextEdit, p: &Pal| {
-        col()
-            .gap(3.0)
-            .child(text(label).font(TextStyle::new(11.0, 600.0)).color(p.muted))
-            .child(
-                text_input(edit, TextStyle::new(13.0, 400.0))
-                    .single_line()
-                    .w_full()
-                    .px(8.0)
-                    .py(6.0)
-                    .radius(6.0)
-                    .fill(p.panel)
-                    .border(1.0, p.border),
-            )
-    };
     let mut col_el = col().w_full().h_full().gap(10.0).padding(16.0).scroll(ScrollSpec::default());
     col_el = col_el
         .child(text("llama-swatch").font(TextStyle::new(16.0, 700.0)).color(p.text))
-        .child(field("Server URL", &s.form.url, p));
+        .child(field("Server URL", &s.form.url, p, |s: &mut State| &mut s.form.url));
     if s.form.url.text.starts_with("http://") {
         col_el = col_el.child(
             text("Plain HTTP: the API key travels unencrypted.").font(TextStyle::new(11.0, 500.0)).color(p.amber_text),
         );
     }
     col_el = col_el
-        .child(field("API key (optional)", &s.form.key, p))
+        .child(field("API key (optional)", &s.form.key, p, |s: &mut State| &mut s.form.key))
         .child(check("remove saved key", s.form.remove_key, p, |s: &mut State| s.form.remove_key = !s.form.remove_key))
         .child(
             row()
                 .gap(8.0)
-                .child(field("Poll (s)", &s.form.poll_s, p))
-                .child(field("Load (s)", &s.form.load_s, p)),
+                .child(field("Poll (s)", &s.form.poll_s, p, |s: &mut State| &mut s.form.poll_s))
+                .child(field("Load (s)", &s.form.load_s, p, |s: &mut State| &mut s.form.load_s)),
         )
         .child(
             row()
                 .gap(8.0)
-                .child(field("Stop (s)", &s.form.stop_s, p))
-                .child(field("First byte (s)", &s.form.first_byte_s, p)),
+                .child(field("Stop (s)", &s.form.stop_s, p, |s: &mut State| &mut s.form.stop_s))
+                .child(field("First byte (s)", &s.form.first_byte_s, p, |s: &mut State| &mut s.form.first_byte_s)),
         )
-        .child(field("Stream stall (s)", &s.form.stall_s, p))
+        .child(field("Stream stall (s)", &s.form.stall_s, p, |s: &mut State| &mut s.form.stall_s))
         .child(check("check for updates", s.form.check_updates, p, |s: &mut State| {
             s.form.check_updates = !s.form.check_updates
         }))
@@ -818,6 +948,17 @@ fn setup(s: &State, p: &Pal, dark: bool, cx: &mut Cx<State>) -> El {
         .child(
             row()
                 .gap(8.0)
+                .child(
+                    el()
+                        .role("button")
+                        .label("Back")
+                        .px(12.0)
+                        .py(6.0)
+                        .radius(6.0)
+                        .fill(p.track)
+                        .child(text("Back").font(TextStyle::new(12.0, 600.0)).color(p.text))
+                        .on_press(|s: &mut State| s.page = Page::Dashboard),
+                )
                 .child(
                     el()
                         .role("button")
