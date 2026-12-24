@@ -111,7 +111,8 @@ pub struct Form {
 #[derive(Clone, Default)]
 pub struct HistoryState {
     pub rows: Vec<ActivityRow>,
-    pub filter: rune::TextEdit,
+    /// The History filter: `None` is "All models", like the original <select>.
+    pub model: Option<String>,
     pub swaps_only: bool,
     pub error: Option<String>,
     pub refreshed_at: f64,
@@ -672,7 +673,14 @@ fn read_u64(s: &str, fallback: u64) -> u64 {
 pub fn run() {
     rune::run(AppSpec::<State> {
         poll: Some(poll),
-        scenes: &[("setup", |s: &mut State| s.page = Page::Setup), ("dash", seed_demo)],
+        scenes: &[
+            ("setup", |s: &mut State| s.page = Page::Setup),
+            ("dash", seed_demo),
+            ("history", |s: &mut State| {
+                s.view = ViewTab::History;
+                seed_history(s);
+            }),
+        ],
         ..AppSpec::new("Llama Swatch", (481.0, 770.0), State::init, crate::ui::view)
     });
 }
@@ -715,4 +723,27 @@ fn seed_demo(s: &mut State) {
         streamed_bytes: None,
         mini_order: vec!["qwen4-35b-a3b".into()],
     });
+}
+
+/// Fake rows for the `--scene history` headless render, including a swap row.
+fn seed_history(s: &mut State) {
+    let now = chrono::Utc::now().timestamp_millis();
+    let row = |id: i64, model: &str, cache: i64, tps: f64| crate::api::ActivityRow {
+        id,
+        timestamp_ms: Some(now - id * 60_000),
+        model: model.into(),
+        req_path: "/v1/chat/completions".into(),
+        content_type: "text/event-stream".into(),
+        status: 200,
+        duration_ms: 4200,
+        input_tokens: 1200,
+        cache_tokens: cache,
+        output_tokens: 340,
+        tokens_per_second: tps,
+    };
+    s.history.rows = vec![
+        row(3, "qwen4-35b-a3b", 0, 182.4),
+        row(2, "qwen36-27b", 0, 95.2),
+        row(1, "qwen4-35b-a3b", 900, 201.0),
+    ];
 }

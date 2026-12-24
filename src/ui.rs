@@ -5,6 +5,7 @@
 //! histograms are bars, the TTL bar is a filled track. Colors come from the active skin's
 //! palette (hex map), exactly like the CSS variables they replace.
 
+use rune::shape::Shape;
 use rune::tok;
 use rune::{
     col, el, row, text, text_input, Color, El, PopupAnchor, PopupItem, PopupMenu, ScrollSpec, TextStyle,
@@ -94,9 +95,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 fn dashboard(s: &State, p: &Pal, dark: bool) -> El {
     let mut root = col().w_full().h_full().gap(10.0).padding(12.0).scroll(ScrollSpec::default());
     root = root.child(header(s, p, dark));
-    for banner in banners(s, p) {
-        root = root.child(banner);
-    }
     root = root.child(tabs(s, p));
     let body = match s.view {
         ViewTab::Models => models_tab(s, p, dark),
@@ -114,19 +112,25 @@ fn dashboard(s: &State, p: &Pal, dark: bool) -> El {
                     .color(p.muted),
             ),
     );
+    // Banner and toast overlay the bottom of the window instead of sitting in the flow, so
+    // showing or hiding them never pushes content down (`.notices` in styles.css).
+    let mut notices = col().w_full().gap(8.0).px(20.0).sticky_bottom(12.0);
+    for banner in banners(s, p) {
+        notices = notices.child(banner);
+    }
     if let Some(toast) = &s.toast {
-        root = root.child(
+        notices = notices.child(
             el()
-                .absolute(0.0, 0.0)
                 .w_full()
+                .px(12.0)
                 .py(8.0)
-                .center()
-                .fill(p.panel)
-                .radius(8.0)
-                .border(1.0, p.border)
-                .child(text(toast.clone()).font(TextStyle::new(12.0, 500.0)).color(p.text)),
+                .radius(10.0)
+                .fill(p.panel.mix(p.red, 0.10))
+                .border(1.0, p.red.alpha(0.4))
+                .child(text(toast.clone()).font(TextStyle::new(12.0, 400.0)).color(p.red)),
         );
     }
+    root = root.child(notices);
     root
 }
 
@@ -206,84 +210,145 @@ fn header(s: &State, p: &Pal, dark: bool) -> El {
     row_el
 }
 
+/// The bottom-overlay notices, ported from `dashboard.ts`: the connection banner, the
+/// one-time update-check notice, the update-available notice. Colors follow `.banner`,
+/// `.banner-info` and the unauthorized variant in styles.css.
 fn banners(s: &State, p: &Pal) -> Vec<El> {
     let mut out = Vec::new();
+    if let Some(conn) = s.snapshot.as_ref().map(|snap| &snap.connection) {
+        match conn {
+            Connection::Unauthorized => out.push(banner_styled(
+                p,
+                "llama-swap rejected the API key.",
+                p.panel.mix(p.red, 0.12),
+                p.red.alpha(0.4),
+                None,
+            )),
+            Connection::Unreachable { message } | Connection::Error { message } => {
+                let seen = s
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snap| snap.last_ok_ms)
+                    .map(|ms| format!(" · last seen {}", format_ago(ms, now_ms())))
+                    .unwrap_or_default();
+                out.push(banner_styled(
+                    p,
+                    &format!("{message}{seen}"),
+                    p.panel.mix(p.amber, 0.14),
+                    p.amber.alpha(0.4),
+                    None,
+                ));
+            }
+            _ => {}
+        }
+    }
     if let Some(note) = &s.snapshot.as_ref().and_then(|snap| snap.version_note.as_ref()) {
-        out.push(banner(p, note, p.amber_text));
+        out.push(banner_styled(p, note, p.panel.mix(p.amber, 0.14), p.amber.alpha(0.4), None));
     }
     if let Some(note) = &s.skin_note {
-        out.push(banner(p, note, p.amber_text));
+        out.push(banner_styled(p, note, p.panel.mix(p.amber, 0.14), p.amber.alpha(0.4), None));
     }
     if let Some(update) = &s.update {
         if s.update_dismissed.as_deref() != Some(update.tag.as_str()) {
-            let mut b = banner(p, &format!("llama-swatch {} is available", update.tag), p.blue);
-            if let Some(url) = crate::update::release_url(&update.tag) {
-                b = b.href(url);
-            }
-            out.push(b);
+            let tag = update.tag.clone();
+            let url = crate::update::release_url(&update.tag);
+            let actions = row().gap(8.0).items_center().child(
+                el()
+                    .role("button")
+                    .label("Open release page")
+                    .px(8.0)
+                    .py(2.0)
+                    .radius(6.0)
+                    .fill(p.panel)
+                    .border(1.0, p.border)
+                    .child(text("Open release page").font(TextStyle::new(12.0, 600.0)).color(p.blue))
+                    .href(url.clone().unwrap_or_default()),
+            );
+            out.push(banner_styled(
+                p,
+                &format!("llama-swatch {} is available", update.tag),
+                p.panel.mix(p.blue, 0.12),
+                p.blue.alpha(0.4),
+                Some(
+                    actions
+                        .child(
+                            el()
+                                .role("button")
+                                .label("Dismiss")
+                                .px(8.0)
+                                .py(2.0)
+                                .radius(6.0)
+                                .fill(p.panel)
+                                .border(1.0, p.border)
+                                .child(text("Dismiss").font(TextStyle::new(12.0, 600.0)).color(p.muted))
+                                .on_press(move |s: &mut State| {
+                                    s.update_dismissed = Some(tag.clone());
+                                }),
+                        ),
+                ),
+            ));
         }
     }
     if s.check_notice {
-        out.push(
-            row()
-                .w_full()
-                .items_center()
-                .gap(8.0)
-                .px(10.0)
-                .py(6.0)
-                .radius(8.0)
-                .fill(p.panel)
-                .border(1.0, p.border)
-                .child(
-                    text("This version checks GitHub for updates once per launch. Keep that?")
-                        .font(TextStyle::new(12.0, 400.0))
-                        .color(p.text),
-                )
-                .child(el().grow(1.0))
-                .child(
-                    el()
-                        .role("button")
-                        .label("Keep checking")
-                        .px(8.0)
-                        .py(2.0)
-                        .radius(6.0)
-                        .fill(p.panel)
-                        .border(1.0, p.border)
-                        .child(text("Yes").font(TextStyle::new(12.0, 600.0)).color(p.blue))
-                        .on_press(|s: &mut State| {
-                            s.check_notice = false;
-                            s.check_answer = Some(true);
-                        }),
-                )
-                .child(
-                    el()
-                        .role("button")
-                        .label("Stop checking")
-                        .px(8.0)
-                        .py(2.0)
-                        .radius(6.0)
-                        .fill(p.panel)
-                        .border(1.0, p.border)
-                        .child(text("No").font(TextStyle::new(12.0, 600.0)).color(p.muted))
-                        .on_press(|s: &mut State| {
-                            s.check_notice = false;
-                            s.check_answer = Some(false);
-                        }),
-                ),
-        );
-    }
+        out.push(banner_styled(
+            p,
+            "Llama Swatch now checks GitHub for a new release at startup. GitHub sees only your IP address and the app version.",
+            p.panel.mix(p.blue, 0.12),
+            p.blue.alpha(0.4),
+            Some(
+                row()
+                    .gap(8.0)
+                    .items_center()
+                    .child(
+                        el()
+                            .role("button")
+                            .label("Keep on")
+                            .px(8.0)
+                            .py(2.0)
+                            .radius(6.0)
+                            .fill(p.panel)
+                            .border(1.0, p.border)
+                            .child(text("Keep on").font(TextStyle::new(12.0, 600.0)).color(p.blue))
+                            .on_press(|s: &mut State| {
+                                s.check_notice = false;
+                                s.check_answer = Some(true);
+                            }),
+                    )
+                    .child(
+                        el()
+                            .role("button")
+                            .label("Turn off")
+                            .px(8.0)
+                            .py(2.0)
+                            .radius(6.0)
+                            .fill(p.panel)
+                            .border(1.0, p.border)
+                            .child(text("Turn off").font(TextStyle::new(12.0, 600.0)).color(p.muted))
+                            .on_press(|s: &mut State| {
+                                s.check_notice = false;
+                                s.check_answer = Some(false);
+                            }),
+                    )
+            ),
+        ));    }
     out
 }
 
-fn banner(p: &Pal, text_str: &str, color: Color) -> El {
-    el()
+fn banner_styled(p: &Pal, text_str: &str, bg: Color, border: Color, actions: Option<El>) -> El {
+    let mut b = el()
         .w_full()
-        .px(10.0)
-        .py(6.0)
-        .radius(8.0)
-        .fill(p.panel)
-        .border(1.0, p.border)
-        .child(text(text_str.to_string()).font(TextStyle::new(12.0, 500.0)).color(color))
+        .items_center()
+        .gap(12.0)
+        .px(14.0)
+        .py(10.0)
+        .radius(10.0)
+        .fill(bg)
+        .border(1.0, border)
+        .child(text(text_str.to_string()).font(TextStyle::new(12.0, 400.0)).color(p.text));
+    if let Some(a) = actions {
+        b = b.child(el().grow(1.0)).child(a);
+    }
+    b
 }
 
 fn tabs(s: &State, p: &Pal) -> El {
@@ -372,24 +437,25 @@ fn models_tab(s: &State, p: &Pal, dark: bool) -> El {
 
 fn model_card(s: &State, card: &ModelCard, p: &Pal, dark: bool) -> El {
     let (pill, pill_color) = state_pill(card, p);
+    // Ring and pill colors follow the card's `data-state` CSS variables: amber loading,
+    // green idle, blue busy, red stalled, grey for everything else.
     let ring_color = match card.state {
-        ModelState::NotLoaded => p.grey,
-        ModelState::Loading { .. } => p.blue,
-        ModelState::Idle { .. } | ModelState::Loaded => p.green,
-        ModelState::Busy { .. } => p.amber,
+        ModelState::Loading { .. } => p.amber,
+        ModelState::Idle { .. } => p.green,
+        ModelState::Busy { .. } => p.blue,
         ModelState::Stalled { .. } => p.red,
-        ModelState::Unloading => p.blue,
+        _ => p.grey,
     };
-    let frac = match card.state {
-        ModelState::Loading { elapsed_s, .. } => {
-            Some((elapsed_s as f32 / 120.0).clamp(0.05, 1.0))
+    let (frac, ring_label) = match &card.state {
+        ModelState::Loading { elapsed_s, .. } => (
+            Some(((*elapsed_s as f32) / 120.0).clamp(0.0, 1.0)),
+            format!("{elapsed_s}s"),
+        ),
+        ModelState::Busy { requests, .. } => (Some(0.3), requests.to_string()),
+        ModelState::Stalled { .. } => (Some(1.0), "!".to_string()),
+        ModelState::Idle { .. } | ModelState::Loaded | ModelState::NotLoaded | ModelState::Unloading => {
+            (Some(1.0), String::new())
         }
-        ModelState::Busy { requests, streaming, .. } if requests > 0 => {
-            Some((streaming as f32 / requests as f32).max(0.15))
-        }
-        ModelState::Idle { .. } | ModelState::Loaded => Some(1.0),
-        ModelState::Stalled { .. } => Some(1.0),
-        _ => None,
     };
     let detail = match &card.state {
         ModelState::Busy {
@@ -453,7 +519,18 @@ fn model_card(s: &State, card: &ModelCard, p: &Pal, dark: bool) -> El {
         ModelState::Stalled { reason } => reason.clone(),
         ModelState::Unloading => "Stopping…".to_string(),
     };
-    let mut col_el = col().w_full().gap(6.0).px(10.0).py(8.0).radius(10.0).fill(p.panel).border(1.0, p.border);
+    let stalled = matches!(card.state, ModelState::Stalled { .. });
+    let mut col_el = col()
+        .w_full()
+        .gap(8.0)
+        .px(14.0)
+        .py(14.0)
+        .radius(14.0)
+        .fill(p.panel)
+        .border(1.0, if stalled { p.red } else { p.border });
+    if matches!(card.state, ModelState::NotLoaded) {
+        col_el = col_el.opacity(0.55);
+    }
     let menu_id = card.id.clone();
     col_el = col_el.key(card.id.clone()).on_secondary_press(move |_s: &mut State, _, tx: &mut Tx| {
         let id = menu_id.clone();
@@ -468,23 +545,40 @@ fn model_card(s: &State, card: &ModelCard, p: &Pal, dark: bool) -> El {
             }
         });
     });
-    let mut head = row().w_full().items_center().gap(8.0);
+    let mut head = row().w_full().items_center().gap(12.0);
     head = head
-        .child(ring(frac, ring_color, p))
+        .child(ring(
+            frac,
+            ring_color,
+            p,
+            &ring_label,
+            matches!(card.state, ModelState::NotLoaded),
+        ))
         .child(
             col().gap(2.0).child(
                 text(card.name.clone()).font(TextStyle::new(13.0, 600.0)).color(p.text).truncate(),
             ),
-        )
-        .child(el().grow(1.0))
-        .child(
-            el()
-                .px(6.0)
-                .py(2.0)
-                .radius(6.0)
-                .fill(p.track)
-                .child(text(pill).font(TextStyle::new(11.0, 600.0)).color(pill_color)),
         );
+    if s.compact && !detail.is_empty() {
+        head = head
+            .child(el().grow(1.0))
+            .child(
+                text(detail.clone())
+                    .font(TextStyle::new(12.0, 400.0))
+                    .color(p.muted)
+                    .truncate(),
+            );
+    } else {
+        head = head.child(el().grow(1.0));
+    }
+    head = head.child(
+        el()
+            .px(8.0)
+            .py(2.0)
+            .radius(999.0)
+            .fill(p.track)
+            .child(text(pill).font(TextStyle::new(12.0, 600.0)).color(pill_color)),
+    );
     col_el = col_el.child(head);
     if !s.compact {
         if !detail.is_empty() {
@@ -493,7 +587,7 @@ fn model_card(s: &State, card: &ModelCard, p: &Pal, dark: bool) -> El {
         let spark_on = matches!(card.state, ModelState::Busy { .. } | ModelState::Idle { .. } | ModelState::Loaded)
             && card.tok_s_history.len() >= 2;
         if spark_on {
-            col_el = col_el.child(spark(&card.tok_s_history, p.blue));
+            col_el = col_el.child(spark(&card.tok_s_history, ring_color));
         }
         if matches!(card.state, ModelState::Idle { .. }) {
             if let (Some(rem), Some(total)) = (card.ttl_remaining_s, card.ttl_s) {
@@ -528,44 +622,93 @@ fn now_ms() -> i64 {
 
 fn state_pill(card: &ModelCard, p: &Pal) -> (String, Color) {
     match &card.state {
-        ModelState::NotLoaded => ("Not loaded".into(), p.grey),
-        ModelState::Loading { slow, .. } => {
-            if *slow {
-                ("Loading".into(), p.amber_text)
-            } else {
-                ("Loading".into(), p.blue)
-            }
-        }
+        ModelState::Loading { .. } => ("Loading".into(), p.amber),
         ModelState::Idle { .. } => ("Idle".into(), p.green),
-        ModelState::Loaded => ("Loaded".into(), p.green),
-        ModelState::Busy { .. } => ("Busy".into(), p.amber),
+        ModelState::Busy { .. } => ("Busy".into(), p.blue),
         ModelState::Stalled { .. } => ("Stalled".into(), p.red),
-        ModelState::Unloading => ("Unloading".into(), p.blue),
+        ModelState::NotLoaded => ("Not loaded".into(), p.grey),
+        ModelState::Loaded => ("Loaded".into(), p.grey),
+        ModelState::Unloading => ("Unloading".into(), p.grey),
     }
 }
 
-/// The status ring: a colored circle with the panel color punched out of its middle.
-fn ring(frac: Option<f32>, color: Color, p: &Pal) -> El {
-    let outer = el().size(36.0, 36.0).radius(18.0).fill(if frac.is_some() { color } else { p.track });
-    let frac = frac.unwrap_or(0.0);
-    let inner = 36.0 - 8.0 * frac.max(0.15);
-    let hole = el()
-        .size(inner, inner)
-        .radius(inner / 2.0)
-        .fill(p.panel)
-        .absolute((36.0 - inner) / 2.0, (36.0 - inner) / 2.0);
-    outer.child(hole)
+/// The status ring, ported from `components/ring.ts`: a 64×64 SVG-equivalent — a track circle
+/// (stroke 6, or 2 when not loaded) with a state-colored arc drawn as a fraction of the
+/// circumference, and a centered label (elapsed seconds, request count, or "!").
+fn ring(frac: Option<f32>, color: Color, p: &Pal, label: &str, not_loaded: bool) -> El {
+    let track_w = if not_loaded { 2.0 } else { 6.0 };
+    let track = p.track;
+    let ring = el()
+        .size(64.0, 64.0)
+        .shape_with(move |[w, h], _| {
+            let cx = w / 2.0;
+            let cy = h / 2.0;
+            let r = 26.0 * (w.min(h) / 64.0);
+            let n = 64usize;
+            let pt = |i: usize| {
+                let a = i as f32 / n as f32 * std::f32::consts::TAU;
+                [cx + r * a.cos(), cy + r * a.sin()]
+            };
+            let circle: Vec<[f32; 2]> = (0..=n).map(pt).collect();
+            let mut sh = Shape::new().stroke_with(circle, true, track_w, rune::shape::LineCap::Round, track);
+            if let Some(f) = frac {
+                let end = (f.clamp(0.0, 1.0) * n as f32).round() as usize;
+                if end > 0 {
+                    let arc: Vec<[f32; 2]> = (0..=end).map(pt).collect();
+                    // notLoaded draws its arc at stroke-width 2, like the CSS override.
+                    sh = sh.stroke(arc, if not_loaded { 2.0 } else { 6.0 }, color);
+                }
+            }
+            sh
+        });
+    if label.is_empty() {
+        ring
+    } else {
+        let big = label == "!";
+        ring.child(
+            el()
+                .w_full()
+                .h_full()
+                .center()
+                .child(
+                    text(label.to_string())
+                        .font(TextStyle::new(if big { 24.0 } else { 15.0 }, 600.0))
+                        .color(if big { p.red } else { p.text }),
+                ),
+        )
+    }
 }
 
-/// Token-rate history as thin bars, tallest = fastest.
+/// Token-rate history as the original sparkline: a 1.5 pt polyline with a 15% fill beneath it,
+/// stretched to the card width (`components/sparkline.ts`).
 fn spark(values: &[f64], color: Color) -> El {
-    let max = values.iter().cloned().fold(0.0f64, f64::max).max(1.0);
-    let mut row_el = row().h(18.0).gap(2.0).items_end();
-    for v in values.iter().rev().take(30) {
-        let h = (*v / max * 18.0).max(1.5) as f32;
-        row_el = row_el.child(el().w(3.0).h(h).radius(1.5).fill(color));
-    }
-    row_el
+    let values: Vec<f64> = values.to_vec();
+    el().w_full().h(32.0).shape_with(move |[w, h], _| {
+        let n = values.len();
+        if n < 2 {
+            return Shape::new();
+        }
+        let max = values.iter().cloned().fold(f64::MIN, f64::max);
+        let min = values.iter().cloned().fold(f64::MAX, f64::min);
+        let span = (max - min).max(1.0);
+        let step = w / (n - 1) as f32;
+        let pts: Vec<[f32; 2]> = values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                [
+                    i as f32 * step,
+                    h - 2.0 - ((v - min) / span * (h - 4.0) as f64) as f32,
+                ]
+            })
+            .collect();
+        let mut fill_pts = vec![[0.0, h]];
+        fill_pts.extend_from_slice(&pts);
+        fill_pts.push([w, h]);
+        Shape::new()
+            .fill(fill_pts, color.alpha(0.15))
+            .stroke(pts, 1.5, color)
+    })
 }
 
 fn ttl_bar(rem: u64, total: u64, p: &Pal) -> El {
@@ -683,92 +826,200 @@ fn check(label: &str, on: bool, p: &Pal, f: impl Fn(&mut State) + 'static) -> El
 
 // ---------------------------------------------------------------- history
 
+/// Token counts; llama-swap sends -1 when the upstream reported none, shown as unknown.
+fn tokens(n: i64) -> String {
+    if n < 0 {
+        return "—".to_string();
+    }
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Local HH:MM:SS, as `formatTime` in `views/history.ts`.
+fn format_time(ms: Option<i64>) -> String {
+    match ms.and_then(|t| chrono::DateTime::from_timestamp_millis(t)) {
+        Some(t) => {
+            let l = t.with_timezone(&chrono::Local);
+            l.format("%H:%M:%S").to_string()
+        }
+        None => "—".to_string(),
+    }
+}
+
+fn is_stream(r: &crate::api::ActivityRow) -> bool {
+    r.content_type.to_lowercase().starts_with("text/event-stream")
+}
+
 fn history_tab(s: &State, p: &Pal) -> El {
-    let filter = s.history.filter.text.to_lowercase();
-    let mut rows: Vec<&crate::api::ActivityRow> = s
+    // Filter by exact model, like the original <select>; swaps are judged on the full list.
+    let rows: Vec<&crate::api::ActivityRow> = s
         .history
         .rows
         .iter()
-        .filter(|r| filter.is_empty() || r.model.to_lowercase().contains(&filter))
+        .filter(|r| match &s.history.model {
+            Some(m) => &r.model == m,
+            None => true,
+        })
         .collect();
-    if s.history.swaps_only {
-        rows.retain(|r| r.cache_tokens == 0);
+    let shown: Vec<(&&crate::api::ActivityRow, bool)> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| !s.history.swaps_only || ((*r).cache_tokens == 0))
+        .map(|(i, r)| {
+            // A row is a swap when the next row down (older) is a different model and it
+            // reused no cache; the oldest row has no predecessor, so never a swap.
+            let prev = rows.get(i + 1);
+            let swap = prev.map_or(false, |pr| pr.model != (*r).model && (*r).cache_tokens == 0);
+            (r, swap)
+        })
+        .collect();
+    let note = match (&s.history.error, s.history.rows.is_empty()) {
+        (Some(e), false) => (format!("Could not refresh: {e}"), true),
+        _ => ("200 most recent · refreshes every 5 s".to_string(), false),
+    };
+    let mut body = col().w_full();
+    let last = shown.len().saturating_sub(1);
+    for (i, (r, swap)) in shown.iter().enumerate() {
+        body = body.child(history_row(r, *swap, i == last, p));
     }
-    let mut body = col().w_full().gap(2.0);
-    for (i, r) in rows.iter().take(200).enumerate() {
-        let swap = i > 0 && rows[i - 1].model != r.model;
-        body = body.child(history_row(r, swap, p));
-    }
-    if rows.is_empty() {
+    if shown.is_empty() {
+        let msg = match (&s.history.error, s.history.rows.is_empty()) {
+            (Some(e), true) => format!("Could not load history: {e}"),
+            (None, true) => "No requests recorded yet.".to_string(),
+            _ => "No rows match the filter.".to_string(),
+        };
         body = body.child(
-            text(s.history.error.as_deref().unwrap_or("no activity yet"))
-                .font(TextStyle::new(12.0, 400.0))
-                .color(p.muted),
+            el()
+                .w_full()
+                .px(10.0)
+                .py(18.0)
+                .center()
+                .child(text(msg).font(TextStyle::new(12.0, 400.0)).color(p.muted)),
         );
     }
+    // The model <select>: a button opening the sorted model list, "All models" first.
+    let mut models: Vec<String> = s.history.rows.iter().map(|r| r.model.clone()).collect();
+    models.sort();
+    models.dedup();
+    if let Some(m) = &s.history.model {
+        if !models.contains(m) {
+            models.push(m.clone());
+        }
+    }
+    let select_label = s.history.model.clone().unwrap_or_else(|| "All models".to_string());
+    let toolbar = row()
+        .gap(14.0)
+        .items_center()
+        .h(32.0)
+        .child(
+            el()
+                .role("combobox")
+                .label("Filter by model")
+                .w(200.0)
+                .px(8.0)
+                .py(5.0)
+                .radius(8.0)
+                .fill(p.panel)
+                .border(1.0, p.border)
+                .child(text(select_label).font(TextStyle::new(12.0, 400.0)).color(p.text).truncate())
+                .on_press(move |_s: &mut State, tx: &mut Tx| {
+                    let mut menu = PopupMenu::new().item(PopupItem::new("", "All models"));
+                    for m in &models {
+                        menu = menu.item(PopupItem::new(m.as_str(), m.as_str()));
+                    }
+                    tx.popup_menu(menu, PopupAnchor::Key("history-filter".to_string()), move |s: &mut State, pick, _| {
+                        s.history.model = pick.filter(|m| !m.is_empty()).map(str::to_string);
+                    });
+                }),
+        )
+        .child(check("Swaps only", s.history.swaps_only, p, |s: &mut State| {
+            s.history.swaps_only = !s.history.swaps_only
+        }))
+        .child(el().grow(1.0))
+        .child(
+            text(note.0)
+                .font(TextStyle::new(12.0, 400.0))
+                .color(if note.1 { p.red } else { p.muted })
+                .truncate(),
+        );
+    let header = row()
+        .w_full()
+        .py(6.0)
+        .child(text("TIME").font(TextStyle::new(12.0, 600.0)).color(p.muted).w(84.0).px(10.0))
+        .child(text("MODEL").font(TextStyle::new(12.0, 600.0)).color(p.muted).grow(1.0).px(10.0))
+        .child(text("MODE").font(TextStyle::new(12.0, 600.0)).color(p.muted).w(76.0).px(10.0))
+        .child(text("STATUS").font(TextStyle::new(12.0, 600.0)).color(p.muted).w(80.0).px(10.0))
+        .child(text("INPUT").font(TextStyle::new(12.0, 600.0)).color(p.muted).w(76.0).align(rune::Align::End).px(10.0))
+        .child(text("CACHED").font(TextStyle::new(12.0, 600.0)).color(p.muted).w(76.0).align(rune::Align::End).px(10.0))
+        .child(text("OUTPUT").font(TextStyle::new(12.0, 600.0)).color(p.muted).w(76.0).align(rune::Align::End).px(10.0))
+        .child(text("TOK/S").font(TextStyle::new(12.0, 600.0)).color(p.muted).w(68.0).align(rune::Align::End).px(10.0))
+        .child(text("DURATION").font(TextStyle::new(12.0, 600.0)).color(p.muted).w(96.0).align(rune::Align::End).px(10.0));
     col()
         .w_full()
         .h_full()
-        .gap(8.0)
+        .gap(12.0)
+        .child(toolbar)
         .child(
-            row()
-                .gap(8.0)
-                .items_center()
-                .child(
-                    text_input(&s.history.filter, TextStyle::new(12.0, 400.0))
-                        .single_line()
-                        .w(160.0)
-                        .on_edit(|s: &mut State| &mut s.history.filter),
-                )
-                .child(check("swaps only", s.history.swaps_only, p, |s: &mut State| {
-                    s.history.swaps_only = !s.history.swaps_only
-                })),
+            col()
+                .w_full()
+                .h_full()
+                .radius(14.0)
+                .fill(p.panel)
+                .border(1.0, p.border)
+                .child(header)
+                .child(col().w_full().h_full().scroll(ScrollSpec::default()).child(body)),
         )
-        .child(
-            row()
-                .gap(8.0)
-                .px(6.0)
-                .py(3.0)
-                .child(text("time").font(TextStyle::new(10.0, 600.0)).color(p.muted).w(70.0))
-                .child(text("model").font(TextStyle::new(10.0, 600.0)).color(p.muted).w(120.0))
-                .child(text("status").font(TextStyle::new(10.0, 600.0)).color(p.muted).w(40.0))
-                .child(text("time").font(TextStyle::new(10.0, 600.0)).color(p.muted).w(60.0))
-                .child(text("in/out").font(TextStyle::new(10.0, 600.0)).color(p.muted)),
-        )
-        .child(col().w_full().h_full().scroll(ScrollSpec::default()).child(body))
 }
 
-fn history_row(r: &crate::api::ActivityRow, swap: bool, p: &Pal) -> El {
-    let now = chrono::Utc::now().timestamp_millis();
-    let when = r.timestamp_ms.map(|t| format_ago(t, now)).unwrap_or_default();
-    let status_color = if r.status >= 200 && r.status < 300 { p.green } else { p.red };
-    row()
+fn history_row(r: &crate::api::ActivityRow, swap: bool, last: bool, p: &Pal) -> El {
+    let tps = if r.tokens_per_second > 0.0 {
+        format!("{:.1}", r.tokens_per_second)
+    } else {
+        "—".to_string()
+    };
+    let mut row_el = row()
         .w_full()
-        .gap(8.0)
-        .px(6.0)
-        .py(3.0)
-        .radius(4.0)
-        .fill(if swap { p.track } else { Color::srgba_u8(0, 0, 0, 0) })
-        .child(text(when).font(TextStyle::new(11.0, 400.0)).color(p.muted).w(70.0).truncate())
+        .items_center()
+        .py(6.0)
+        .fill(if swap { p.amber.alpha(0.14) } else { Color::srgba_u8(0, 0, 0, 0) });
+    if !last {
+        row_el = row_el.border_sides([0.0, 0.0, 1.0, 0.0], p.border);
+    }
+    row_el = row_el
+        .child(text(format_time(r.timestamp_ms)).font(TextStyle::new(12.0, 400.0)).color(p.text).w(84.0).px(10.0))
         .child(
-            row().gap(4.0).w(120.0).items_center().child(if swap {
-                el().size(6.0, 6.0).radius(3.0).fill(p.amber)
+            row().gap(6.0).grow(1.0).items_center().px(10.0).child(if swap {
+                el()
+                    .px(6.0)
+                    .radius(999.0)
+                    .fill(p.amber.alpha(0.18))
+                    .child(text("⇄ swap").font(TextStyle::new(11.0, 600.0)).color(p.amber))
             } else {
                 el()
             })
-            .child(text(r.model.clone()).font(TextStyle::new(11.0, 400.0)).color(p.text).truncate()),
+            .child(text(r.model.clone()).font(TextStyle::new(12.0, 400.0)).color(p.text).truncate()),
         )
-        .child(text(r.status.to_string()).font(TextStyle::new(11.0, 500.0)).color(status_color).w(40.0))
-        .child(text(format_ms(r.duration_ms as f64)).font(TextStyle::new(11.0, 400.0)).color(p.muted).w(60.0))
         .child(
-            text(format!(
-                "{}/{}",
-                format_count(r.input_tokens.unsigned_abs()),
-                format_count(r.output_tokens.unsigned_abs())
-            ))
-            .font(TextStyle::new(11.0, 400.0))
-            .color(p.muted),
+            text(if is_stream(r) { "stream" } else { "json" })
+                .font(TextStyle::new(12.0, 400.0))
+                .color(p.text)
+                .w(76.0)
+                .px(10.0),
         )
+        .child(text(r.status.to_string()).font(TextStyle::new(12.0, 400.0)).color(p.text).w(80.0).px(10.0))
+        .child(text(tokens(r.input_tokens)).font(TextStyle::new(12.0, 400.0)).color(p.text).w(76.0).align(rune::Align::End).px(10.0))
+        .child(text(tokens(r.cache_tokens)).font(TextStyle::new(12.0, 400.0)).color(p.text).w(76.0).align(rune::Align::End).px(10.0))
+        .child(text(tokens(r.output_tokens)).font(TextStyle::new(12.0, 400.0)).color(p.text).w(76.0).align(rune::Align::End).px(10.0))
+        .child(text(tps).font(TextStyle::new(12.0, 400.0)).color(p.text).w(68.0).align(rune::Align::End).px(10.0))
+        .child(text(format_ms(r.duration_ms as f64)).font(TextStyle::new(12.0, 400.0)).color(p.text).w(96.0).align(rune::Align::End).px(10.0));
+    row_el
 }
 
 // ---------------------------------------------------------------- mini
