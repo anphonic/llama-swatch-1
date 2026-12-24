@@ -370,7 +370,7 @@ fn tabs(s: &State, p: &Pal) -> El {
 }
 
 fn models_tab(s: &State, p: &Pal, dark: bool) -> El {
-    let mut body = col().w_full().gap(10.0);
+    let mut body = col().w_full().gap(if s.compact { 6.0 } else { 12.0 });
     match &s.snapshot {
         None => body = body.child(
             text(if s.configured { "loading…" } else { "not configured" })
@@ -520,14 +520,13 @@ fn model_card(s: &State, card: &ModelCard, p: &Pal, dark: bool) -> El {
         ModelState::Unloading => "Stopping…".to_string(),
     };
     let stalled = matches!(card.state, ModelState::Stalled { .. });
-    let mut col_el = col()
-        .w_full()
-        .gap(8.0)
-        .px(14.0)
-        .py(14.0)
-        .radius(14.0)
-        .fill(p.panel)
-        .border(1.0, if stalled { p.red } else { p.border });
+    let border = if stalled { p.red } else { p.border };
+    // Compact is a single 40px row per model; the full card is a 14px-padded column.
+    let mut col_el = if s.compact {
+        row().w_full().items_center().gap(10.0).px(10.0).radius(10.0).fill(p.panel).border(1.0, border)
+    } else {
+        col().w_full().gap(8.0).px(14.0).py(14.0).radius(14.0).fill(p.panel).border(1.0, border)
+    };
     if matches!(card.state, ModelState::NotLoaded) {
         col_el = col_el.opacity(0.55);
     }
@@ -551,8 +550,9 @@ fn model_card(s: &State, card: &ModelCard, p: &Pal, dark: bool) -> El {
             frac,
             ring_color,
             p,
-            &ring_label,
+            if s.compact { "" } else { &ring_label },
             matches!(card.state, ModelState::NotLoaded),
+            s.compact,
         ))
         .child(
             col().gap(2.0).child(
@@ -635,11 +635,13 @@ fn state_pill(card: &ModelCard, p: &Pal) -> (String, Color) {
 /// The status ring, ported from `components/ring.ts`: a 64×64 SVG-equivalent — a track circle
 /// (stroke 6, or 2 when not loaded) with a state-colored arc drawn as a fraction of the
 /// circumference, and a centered label (elapsed seconds, request count, or "!").
-fn ring(frac: Option<f32>, color: Color, p: &Pal, label: &str, not_loaded: bool) -> El {
-    let track_w = if not_loaded { 2.0 } else { 6.0 };
+fn ring(frac: Option<f32>, color: Color, p: &Pal, label: &str, not_loaded: bool, small: bool) -> El {
+    let size = if small { 24.0 } else { 64.0 };
+    let scale = size / 64.0;
+    let track_w = if not_loaded { 2.0 } else { 6.0 } * scale;
     let track = p.track;
     let ring = el()
-        .size(64.0, 64.0)
+        .size(size, size)
         .shape_with(move |[w, h], _| {
             let cx = w / 2.0;
             let cy = h / 2.0;
@@ -656,7 +658,7 @@ fn ring(frac: Option<f32>, color: Color, p: &Pal, label: &str, not_loaded: bool)
                 if end > 0 {
                     let arc: Vec<[f32; 2]> = (0..=end).map(pt).collect();
                     // notLoaded draws its arc at stroke-width 2, like the CSS override.
-                    sh = sh.stroke(arc, if not_loaded { 2.0 } else { 6.0 }, color);
+                    sh = sh.stroke(arc, if not_loaded { 2.0 } else { 6.0 } * scale, color);
                 }
             }
             sh
