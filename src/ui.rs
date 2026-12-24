@@ -975,8 +975,15 @@ fn history_tab(s: &State, p: &Pal) -> El {
                 .radius(14.0)
                 .fill(p.panel)
                 .border(1.0, p.border)
-                .child(header)
-                .child(col().w_full().h_full().scroll(ScrollSpec::default()).child(body)),
+                .child(
+                    col()
+                        .w_full()
+                        .h_full()
+                        .min_w(780.0)
+                        .scroll_xy()
+                        .child(header)
+                        .child(body),
+                ),
         )
 }
 
